@@ -1,0 +1,161 @@
+# IFCB Annotate and the IFCB REST API it depends on, run together from
+# published images. See README.md in this folder for setup.
+#
+#   docker compose up -d
+
+name: ifcb-stack
+
+services:
+  # ---- IFCB Annotate -------------------------------------------------------
+
+  annotate-web:
+    image: ${ANNOTATE_IMAGE:-ghcr.io/joefutrelle/ifcb-annotate}:${ANNOTATE_TAG:-latest}
+    # runserver serves /static/ itself (needs DJANGO_DEBUG=True); the image has
+    # no static file server for gunicorn yet
+    command: python manage.py runserver 0.0.0.0:8000
+    env_file: annotate.env
+    environment:
+      POSTGRES_HOST: annotate-db
+      REDIS_HOST: annotate-redis
+      REDIS_PORT: "6379"
+      IFCB_REST_API_URL: http://raw-data-service:8042
+      FORCE_SCRIPT_NAME: ${ANNOTATE_SCRIPT_NAME:-}
+      CACHE_DIR: /cache
+    volumes:
+      - annotate_cache:/cache
+    ports:
+      - "${ANNOTATE_PORT:-127.0.0.1:8032}:8000"
+    networks: [annotate, link]
+    depends_on:
+      annotate-db:
+        condition: service_healthy
+      annotate-redis:
+        condition: service_healthy
+      raw-data-service:
+        condition: service_healthy
+    restart: unless-stopped
+
+  annotate-db:
+    image: postgres:17.11-alpine
+    command: postgres -c max_connections=300
+    env_file: annotate.env
+    volumes:
+      - ${ANNOTATE_POSTGRES_DATA:-annotate_postgres}:/var/lib/postgresql/data
+    networks: [annotate]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # Concurrency limiter for ROI image requests
+  annotate-redis:
+    image: redis:7-alpine
+    command: redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru
+    networks: [annotate]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # ---- IFCB REST API -------------------------------------------------------
+
+  raw-data-service:
+    image: ghcr.io/whoigit/ifcb-rest-api/raw-data-service:${REST_API_TAG:-latest}
+    command: >-
+      sh -c 'exec gunicorn raw-data-service.main:app
+      --workers "$${GUNICORN_WORKERS:-50}" --worker-class uvicorn.workers.UvicornWorker
+      --backlog 8192 --bind 0.0.0.0:8042 --timeout "$${GUNICORN_TIMEOUT:-120}"'
+    env_file: rest-api.env
+    environment:
+      AUTH_SERVICE_URL: http://auth-server:8000
+      REDIS_URL: redis://api-redis:6379/0
+    volumes:
+      - ${IFCB_RAW_DATA_DIR:?set IFCB_RAW_DATA_DIR in .env}:/data/raw:ro
+    ports:
+      - "${REST_API_PORT:-127.0.0.1:8042}:8042"
+    networks: [api, link]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8042/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    depends_on:
+      auth-server:
+        condition: service_healthy
+      api-redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  auth-server:
+    image: ghcr.io/whoigit/amplify-auth/auth-server:${AUTH_SERVER_TAG:-0.1.0}
+    # Build DATABASE_URL from the POSTGRES_* values unless rest-api.env sets
+    # it. User and database names default as in the REST API's own compose
+    # file; the password has no default.
+    command: sh -c 'export DATABASE_URL="$${DATABASE_URL:-postgresql://$${POSTGRES_USER:-auth_user}:$${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in rest-api.env}@api-postgres:5432/$${POSTGRES_DB:-auth_db}}"; exec amplify-auth-server'
+    env_file: rest-api.env
+    environment:
+      PORT: "8000"
+      REDIS_URL: redis://api-redis:6379/0
+    ports:
+      - "${AUTH_PORT:-127.0.0.1:8012}:8000"
+    networks: [api]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8000/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    depends_on:
+      api-postgres:
+        condition: service_healthy
+      api-redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Tokens for the auth server
+  api-postgres:
+    image: postgres:19-alpine
+    # Default the user and database names as auth-server does, so a new
+    # database is created with the names it connects with
+    entrypoint: sh -c 'export POSTGRES_USER="$${POSTGRES_USER:-auth_user}" POSTGRES_DB="$${POSTGRES_DB:-auth_db}"; exec docker-entrypoint.sh postgres'
+    env_file: rest-api.env
+    volumes:
+      # Postgres 18+ keeps its data in a versioned directory under this one
+      - api_postgres:/var/lib/postgresql
+    networks: [api]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER:-auth_user}\" -d \"$${POSTGRES_DB:-auth_db}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # ROI image cache and auth token cache
+  api-redis:
+    image: redis:8-alpine
+    command: redis-server --maxmemory ${API_REDIS_MAX_MEMORY:-512mb} --maxmemory-policy allkeys-lru
+    volumes:
+      - api_redis:/data
+    networks: [api]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+networks:
+  annotate:
+  api:
+  # Only annotate-web and raw-data-service join this, so neither app can reach
+  # the other's database or Redis
+  link:
+
+volumes:
+  annotate_postgres:
+  annotate_cache:
+  api_postgres:
+  api_redis:

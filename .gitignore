@@ -144,3 +144,6 @@ MATLAB/getDBConnection.m
 python/env/manualclassify/classify/cache/
 
 .idea/
+
+# Stack env files hold secrets; only the .example templates are committed
+stack/*.env
