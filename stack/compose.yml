@@ -92,6 +92,10 @@ services:
 
   auth-server:
     image: ghcr.io/whoigit/amplify-auth/auth-server:${AUTH_SERVER_TAG:-0.1.0}
+    # Build DATABASE_URL from the POSTGRES_* values unless rest-api.env sets
+    # it. User and database names default as in the REST API's own compose
+    # file; the password has no default.
+    command: sh -c 'export DATABASE_URL="$${DATABASE_URL:-postgresql://$${POSTGRES_USER:-auth_user}:$${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in rest-api.env}@api-postgres:5432/$${POSTGRES_DB:-auth_db}}"; exec amplify-auth-server'
     env_file: rest-api.env
     environment:
       PORT: "8000"
@@ -119,7 +123,7 @@ services:
       - api_postgres:/var/lib/postgresql/data
     networks: [api]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER:-auth_user}\" -d \"$${POSTGRES_DB:-auth_db}\""]
       interval: 5s
       timeout: 5s
       retries: 10

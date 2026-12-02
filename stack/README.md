@@ -91,11 +91,30 @@ stop both first: two Postgres servers must never use the same data at once.
   docker compose up -d
   ```
 
-- `rest-api.env`: start from the REST API's old `.env`, then add
-  `DATABASE_URL` (the old compose file built it from the `POSTGRES_*` values)
-  with `api-postgres` as the host.
+- `rest-api.env`: start from the REST API's old `.env` and keep its
+  `POSTGRES_*` values, since the copied database was created with them. If
+  it had none, the user and database names default to the same values as
+  before, but the password must be set: change it as described under
+  [Changing the auth database password](#changing-the-auth-database-password)
+  (the old default was `auth_password`).
 - `annotate.env`: start from Annotate's old `.env`. Hostnames, the REST API
   URL, `FORCE_SCRIPT_NAME` and `CACHE_DIR` now come from `compose.yml`.
+
+## Changing the auth database password
+
+`POSTGRES_PASSWORD` only takes effect when the auth database is first
+created. To change it later, set the new password in the database and in
+`rest-api.env` together, then recreate the services that read it (substitute
+your `POSTGRES_USER` and `POSTGRES_DB` if they aren't the defaults):
+
+```bash
+PW=$(openssl rand -hex 24) \
+  && docker compose exec -T api-postgres psql -U auth_user -d auth_db \
+       -c "ALTER ROLE auth_user PASSWORD '$PW'" \
+  && sed -i '/^POSTGRES_PASSWORD=/d' rest-api.env \
+  && echo "POSTGRES_PASSWORD=$PW" >> rest-api.env \
+  && docker compose up -d
+```
 
 ## Notes
 
