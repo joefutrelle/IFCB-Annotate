@@ -11,6 +11,12 @@ local_settings.py
 # Not used by the Django app
 MATLAB
 
+# Local caches written by the dev setup, and deployment config with secrets
+class_scores
+targets
+zips
+stack
+
 # Docker files
 Dockerfile
 docker-compose.yml

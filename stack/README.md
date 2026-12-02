@@ -1,0 +1,106 @@
+# IFCB stack
+
+Runs IFCB Annotate together with the [IFCB REST API](https://github.com/WHOIGit/ifcb-rest-api)
+it gets ROI images from, using published images only.
+
+| Service | Image | Role |
+|---|---|---|
+| `annotate-web` | `ghcr.io/joefutrelle/ifcb-annotate` | Annotate (Django) |
+| `annotate-db` | `postgres:17` | Annotate's labels and users |
+| `annotate-redis` | `redis:7` | Limits concurrent ROI image requests |
+| `raw-data-service` | `ghcr.io/whoigit/ifcb-rest-api/raw-data-service` | Serves ROI images and raw IFCB files |
+| `auth-server` | `ghcr.io/whoigit/amplify-auth/auth-server` | Validates REST API tokens |
+| `api-postgres` | `postgres:15` | Auth server's tokens |
+| `api-redis` | `redis:8` | ROI image and token cache |
+
+Annotate's web container and the REST API share one network; each app's
+database and Redis are only reachable from that app.
+
+## Setup
+
+```bash
+cp .env.example .env                    # images, data path, ports
+cp annotate.env.example annotate.env    # Annotate settings and secrets
+cp rest-api.env.example rest-api.env    # REST API settings and secrets
+# fill them in, then
+docker compose up -d
+```
+
+The `.env` files are ignored by git. Only the `.example` templates are committed.
+
+### New databases
+
+Initialize Annotate's database and create an admin user:
+
+```bash
+docker compose exec annotate-db sh -c \
+  'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "ALTER TABLE auth_group ADD COLUMN IF NOT EXISTS power integer NOT NULL DEFAULT 0;"'
+docker compose exec annotate-web python manage.py migrate
+docker compose exec annotate-web python manage.py createsuperuser
+```
+
+The `ALTER TABLE` adds a column Annotate's models expect on Django's group
+table but that no migration creates; without it `migrate` fails.
+
+Then give Annotate a REST API token. This asks the auth server for a token with
+the scope Annotate needs, using `ADMIN_TOKEN` from `rest-api.env`:
+
+```bash
+docker compose exec auth-server sh -c 'curl -s -X POST http://localhost:8000/auth/tokens \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H "Content-Type: application/json" \
+  -d "{\"name\": \"ifcb-annotate\", \"scopes\": [\"ifcb:raw:read\"]}"'
+```
+
+Put the `token` from the response in `annotate.env` as `IFCB_API_TOKEN`, then
+`docker compose up -d` to restart Annotate with it.
+
+## Updating
+
+Change the image tags in `.env`, then:
+
+```bash
+docker compose pull
+docker compose up -d
+```
+
+## Running unreleased Annotate code
+
+The published Annotate image is built from `master`. To run another branch,
+build it locally and point `.env` at it:
+
+```bash
+docker build -t ifcb-annotate:local ..
+# .env: ANNOTATE_IMAGE=ifcb-annotate  ANNOTATE_TAG=local
+```
+
+## Moving from the separate compose files
+
+If Annotate and the REST API already run from their own repos' compose files,
+stop both first: two Postgres servers must never use the same data at once.
+
+- Annotate's database: set `ANNOTATE_POSTGRES_DATA` in `.env` to the host
+  directory the old setup used (its `POSTGRES_DATA`).
+- The auth server's tokens: copy the old volume into this stack's before the
+  first start. `docker compose create` makes the stack's volumes without
+  starting anything; `raw_postgres_data` is the old REST API project's volume.
+
+  ```bash
+  docker compose create
+  docker run --rm -v raw_postgres_data:/from:ro -v ifcb-stack_api_postgres:/to \
+    alpine cp -a /from/. /to/
+  docker compose up -d
+  ```
+
+- `rest-api.env`: start from the REST API's old `.env`, then add
+  `DATABASE_URL` (the old compose file built it from the `POSTGRES_*` values)
+  with `api-postgres` as the host.
+- `annotate.env`: start from Annotate's old `.env`. Hostnames, the REST API
+  URL, `FORCE_SCRIPT_NAME` and `CACHE_DIR` now come from `compose.yml`.
+
+## Notes
+
+- Annotate runs on Django's development server, which serves static files
+  only when `DJANGO_DEBUG=True`.
+- `docker compose down` keeps data; `docker compose down -v` deletes the
+  stack's volumes: the auth database, the caches, and Annotate's database too
+  unless `ANNOTATE_POSTGRES_DATA` points at a host directory.
