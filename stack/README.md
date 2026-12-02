@@ -10,7 +10,7 @@ it gets ROI images from, using published images only.
 | `annotate-redis` | `redis:7` | Limits concurrent ROI image requests |
 | `raw-data-service` | `ghcr.io/whoigit/ifcb-rest-api/raw-data-service` | Serves ROI images and raw IFCB files |
 | `auth-server` | `ghcr.io/whoigit/amplify-auth/auth-server` | Validates REST API tokens |
-| `api-postgres` | `postgres:15` | Auth server's tokens |
+| `api-postgres` | `postgres:19` | Auth server's tokens |
 | `api-redis` | `redis:8` | ROI image and token cache |
 
 Annotate's web container and the REST API share one network; each app's
@@ -80,23 +80,26 @@ stop both first: two Postgres servers must never use the same data at once.
 
 - Annotate's database: set `ANNOTATE_POSTGRES_DATA` in `.env` to the host
   directory the old setup used (its `POSTGRES_DATA`).
-- The auth server's tokens: copy the old volume into this stack's before the
-  first start. `docker compose create` makes the stack's volumes without
-  starting anything; `raw_postgres_data` is the old REST API project's volume.
+- The auth server's tokens: the old setup ran Postgres 15, so dump them from
+  its volume, `raw_postgres_data`, into this stack's new database before
+  starting the rest of the stack. Substitute your `POSTGRES_USER` and
+  `POSTGRES_DB` if they aren't the defaults.
 
   ```bash
-  docker compose create
-  docker run --rm -v raw_postgres_data:/from:ro -v ifcb-stack_api_postgres:/to \
-    alpine cp -a /from/. /to/
+  docker compose up -d --wait api-postgres
+  docker run -d --name old-auth-db -v raw_postgres_data:/var/lib/postgresql/data \
+    postgres:15-alpine
+  until docker exec old-auth-db pg_isready -q; do sleep 1; done
+  docker exec old-auth-db pg_dump -U auth_user -d auth_db \
+    | docker compose exec -T api-postgres psql -q -U auth_user -d auth_db -v ON_ERROR_STOP=1
+  docker rm -f old-auth-db
   docker compose up -d
   ```
 
-- `rest-api.env`: start from the REST API's old `.env` and keep its
-  `POSTGRES_*` values, since the copied database was created with them. If
-  it had none, the user and database names default to the same values as
-  before, but the password must be set: change it as described under
-  [Changing the auth database password](#changing-the-auth-database-password)
-  (the old default was `auth_password`).
+- `rest-api.env`: start from the REST API's old `.env`. If it has no
+  `POSTGRES_*` values, the user and database names default to the old ones,
+  but `POSTGRES_PASSWORD` must be set; since the database is new, any
+  password works.
 - `annotate.env`: start from Annotate's old `.env`. Hostnames, the REST API
   URL, `FORCE_SCRIPT_NAME` and `CACHE_DIR` now come from `compose.yml`.
 

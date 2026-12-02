@@ -117,10 +117,14 @@ services:
 
   # Tokens for the auth server
   api-postgres:
-    image: postgres:15-alpine
+    image: postgres:19-alpine
+    # Default the user and database names as auth-server does, so a new
+    # database is created with the names it connects with
+    entrypoint: sh -c 'export POSTGRES_USER="$${POSTGRES_USER:-auth_user}" POSTGRES_DB="$${POSTGRES_DB:-auth_db}"; exec docker-entrypoint.sh postgres'
     env_file: rest-api.env
     volumes:
-      - api_postgres:/var/lib/postgresql/data
+      # Postgres 18+ keeps its data in a versioned directory under this one
+      - api_postgres:/var/lib/postgresql
     networks: [api]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER:-auth_user}\" -d \"$${POSTGRES_DB:-auth_db}\""]
